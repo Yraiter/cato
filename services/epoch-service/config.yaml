@@ -1,0 +1,11 @@
+# Epoch Service configuration.
+# Every value here can be overridden at runtime with an environment variable
+# (shown in parentheses) — handy for containers and CI.
+
+server:
+  host: 0.0.0.0 # (EPOCH_HOST)
+  port: 8081 # (EPOCH_PORT) — matches now-time-service's default EPOCH_BASEURL
+
+endpoints:
+  epoch: /epoch # (EPOCH_PATH)   — the conversion endpoint
+  health: /health # (EPOCH_HEALTH_PATH) — liveness/readiness probe
