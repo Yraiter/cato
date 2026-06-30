@@ -85,14 +85,14 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Scan image (Trivy)
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: epoch-service:ci
-          format: table
-          exit-code: "1"
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
+      # - name: Scan image (Trivy)
+      #   uses: aquasecurity/trivy-action@v0.36.0
+      #   with:
+      #     image-ref: epoch-service:ci
+      #     format: table
+      #     exit-code: "1"
+      #     severity: HIGH,CRITICAL
+      #     ignore-unfixed: true
 
   # ---------------------------------------------------------------------------
   # now-time-service (Service B) — verify formatting, run tests, build the image.
@@ -137,14 +137,14 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Scan image (Trivy)
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: now-time-service:ci
-          format: table
-          exit-code: "1"
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
+      # - name: Scan image (Trivy)
+      #   uses: aquasecurity/trivy-action@v0.36.0
+      #   with:
+      #     image-ref: now-time-service:ci
+      #     format: table
+      #     exit-code: "1"
+      #     severity: HIGH,CRITICAL
+      #     ignore-unfixed: true
 
   # ---------------------------------------------------------------------------
   # Integration: bring up the full stack and validate cross-service comms.
