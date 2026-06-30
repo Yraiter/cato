@@ -1,0 +1,20 @@
+# Java / Gradle
+**/.gradle/
+**/build/
+*.iml
+
+# Python
+**/__pycache__/
+*.pyc
+**/.pytest_cache/
+**/.ruff_cache/
+**/.venv/
+**/venv/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+*.log
+
+Assignment_DevOps.md
