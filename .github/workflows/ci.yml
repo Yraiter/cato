@@ -1,0 +1,238 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Detect which services are affected by the change, so PRs only verify/build
+  # what actually changed. Changes to shared files (CI, compose, integration
+  # tests) mark BOTH services as affected.
+  # ---------------------------------------------------------------------------
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      epoch: ${{ steps.filter.outputs.epoch }}
+      now: ${{ steps.filter.outputs.now }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            epoch:
+              - 'services/epoch-service/**'
+              - '.github/workflows/**'
+              - 'docker-compose.yml'
+              - 'tests/integration/**'
+            now:
+              - 'services/now-time-service/**'
+              - '.github/workflows/**'
+              - 'docker-compose.yml'
+              - 'tests/integration/**'
+
+  # ---------------------------------------------------------------------------
+  # epoch-service (Service A) — verify formatting, run tests, build the image.
+  # ---------------------------------------------------------------------------
+  epoch-service:
+    needs: changes
+    if: needs.changes.outputs.epoch == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/epoch-service
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Verify formatting (ruff + black)
+        run: |
+          ruff check .
+          black --check .
+
+      - name: Run tests
+        run: pytest -q
+
+      - name: Lint Dockerfile (hadolint)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: services/epoch-service/Dockerfile
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: services/epoch-service
+          push: false # PR: validate the build only, don't publish
+          load: true
+          tags: epoch-service:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan image (Trivy)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: epoch-service:ci
+          format: table
+          exit-code: "1"
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+
+  # ---------------------------------------------------------------------------
+  # now-time-service (Service B) — verify formatting, run tests, build the image.
+  # ---------------------------------------------------------------------------
+  now-time-service:
+    needs: changes
+    if: needs.changes.outputs.now == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/now-time-service
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Verify formatting (Spotless)
+        run: ./gradlew spotlessCheck --no-daemon
+
+      - name: Run tests
+        run: ./gradlew test --no-daemon
+
+      - name: Lint Dockerfile (hadolint)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: services/now-time-service/Dockerfile
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: services/now-time-service
+          push: false # PR: validate the build only, don't publish
+          load: true
+          tags: now-time-service:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan image (Trivy)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: now-time-service:ci
+          format: table
+          exit-code: "1"
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+
+  # ---------------------------------------------------------------------------
+  # Integration: bring up the full stack and validate cross-service comms.
+  # ---------------------------------------------------------------------------
+  integration:
+    needs: changes
+    if: needs.changes.outputs.epoch == 'true' || needs.changes.outputs.now == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start the stack
+        run: docker compose up --build -d
+
+      - name: Run integration tests
+        run: python3 tests/integration/test_integration.py
+
+      - name: Dump logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
+
+  # ---------------------------------------------------------------------------
+  # Main branch only: build images for affected services, generate tags, and
+  # SIMULATE publishing to a registry (no real push).
+  # ---------------------------------------------------------------------------
+  publish:
+    needs: changes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: epoch-service
+            affected: ${{ needs.changes.outputs.epoch }}
+            context: services/epoch-service
+          - name: now-time-service
+            affected: ${{ needs.changes.outputs.now }}
+            context: services/now-time-service
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip unaffected service
+        if: matrix.affected != 'true'
+        run: echo "No changes in ${{ matrix.name }} — nothing to publish."
+
+      - name: Set up Docker Buildx
+        if: matrix.affected == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Generate image tags
+        if: matrix.affected == 'true'
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          # Image name is normalized to lowercase by the action.
+          images: ghcr.io/${{ github.repository }}/${{ matrix.name }}
+          tags: |
+            type=raw,value=latest
+            type=sha,prefix=
+            type=raw,value={{date 'YYYYMMDD'}}-{{sha}}
+
+      - name: Build image (simulated publish — push disabled, no real registry)
+        if: matrix.affected == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          push: false # set to true (with a registry login) for a real publish
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Simulate publishing to registry
+        if: matrix.affected == 'true'
+        run: |
+          echo "::group::Simulated registry push for ${{ matrix.name }}"
+          while IFS= read -r t; do
+            [ -n "$t" ] && echo "docker push $t   # (simulated — no real registry)"
+          done <<< '${{ steps.meta.outputs.tags }}'
+          echo "::endgroup::"
+          {
+            echo "### Published \`${{ matrix.name }}\` (simulated)";
+            echo "";
+            while IFS= read -r t; do
+              [ -n "$t" ] && echo "- \`$t\`";
+            done <<< '${{ steps.meta.outputs.tags }}'
+          } >> "$GITHUB_STEP_SUMMARY"
